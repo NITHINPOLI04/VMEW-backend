@@ -4,8 +4,59 @@ const { authenticate } = require('../middleware/authenticate');
 const { validate } = require('../middleware/validate');
 const { getFinancialYear } = require('../utils/financialYear');
 const { purchaseReportBodySchema, purchaseReportPaymentEntrySchema } = require('../validation/schemas');
+const { computeTaxLineAmounts, sumTaxLines, hasDuplicateRates } = require('../utils/purchaseTaxLines');
 
 const router = express.Router();
+
+/**
+ * Normalizes and validates taxLines, recomputes line amounts and invoice totals,
+ * rejects duplicate rates, and verifies totalAmount is within ₹1 of rawTotal.
+ */
+function buildNormalizedPurchaseFields(d) {
+  const hasLines = Array.isArray(d.taxLines) && d.taxLines.length > 0;
+  const rawLines = hasLines
+    ? d.taxLines
+    : [{
+        taxableValue: d.taxableValue,
+        sgstPercentage: d.sgstPercentage !== undefined ? d.sgstPercentage : 9,
+        cgstPercentage: d.cgstPercentage !== undefined ? d.cgstPercentage : 9,
+        igstPercentage: d.igstPercentage !== undefined ? d.igstPercentage : 18,
+      }];
+
+  if (hasDuplicateRates(rawLines, d.taxType)) {
+    return { error: 'Duplicate GST rates are not allowed on the same invoice. Please combine them.' };
+  }
+
+  const taxLines = rawLines.map((line) => computeTaxLineAmounts(line, d.taxType));
+  const { taxableValue, sgstAmount, cgstAmount, igstAmount, rawTotal } = sumTaxLines(taxLines);
+
+  if (Math.abs(Number(d.totalAmount) - rawTotal) > 1) {
+    return { error: 'Total amount does not match the sum of taxable value and taxes.' };
+  }
+
+  const singleLine = taxLines.length === 1 ? taxLines[0] : null;
+  return {
+    fields: {
+      partyInvoiceNumber: d.partyInvoiceNumber,
+      date: d.date,
+      partyName: d.partyName,
+      partyAddress: d.partyAddress || '',
+      partyGst: d.partyGst || '',
+      taxType: d.taxType,
+      taxableValue,
+      sgstPercentage: singleLine ? singleLine.sgstPercentage : 0,
+      cgstPercentage: singleLine ? singleLine.cgstPercentage : 0,
+      igstPercentage: singleLine ? singleLine.igstPercentage : 0,
+      igstAmount,
+      cgstAmount,
+      sgstAmount,
+      totalAmount: Number(d.totalAmount),
+      taxLines,
+      notes: d.notes || '',
+      financialYear: getFinancialYear(d.date),
+    },
+  };
+}
 
 // GET /api/purchase-reports/:year
 router.get('/:year', authenticate, async (req, res) => {
@@ -40,27 +91,14 @@ router.get('/id/:id', authenticate, async (req, res) => {
 // POST /api/purchase-reports
 router.post('/', authenticate, validate(purchaseReportBodySchema), async (req, res) => {
   try {
-    const d = req.body;
-    const financialYear = getFinancialYear(d.date);
+    const normalized = buildNormalizedPurchaseFields(req.body);
+    if (normalized.error) {
+      return res.status(400).json({ message: normalized.error });
+    }
 
     const newReport = new PurchaseReport({
-      partyInvoiceNumber: d.partyInvoiceNumber,
-      date: d.date,
-      partyName: d.partyName,
-      partyAddress: d.partyAddress || '',
-      partyGst: d.partyGst || '',
-      taxType: d.taxType,
-      taxableValue: d.taxableValue,
-      sgstPercentage: d.sgstPercentage !== undefined ? d.sgstPercentage : 9,
-      cgstPercentage: d.cgstPercentage !== undefined ? d.cgstPercentage : 9,
-      igstPercentage: d.igstPercentage !== undefined ? d.igstPercentage : 18,
-      igstAmount: d.igstAmount || 0,
-      cgstAmount: d.cgstAmount || 0,
-      sgstAmount: d.sgstAmount || 0,
-      totalAmount: d.totalAmount,
-      notes: d.notes || '',
+      ...normalized.fields,
       userId: req.user.userId,
-      financialYear,
     });
 
     await newReport.save();
@@ -74,29 +112,14 @@ router.post('/', authenticate, validate(purchaseReportBodySchema), async (req, r
 // PUT /api/purchase-reports/:id
 router.put('/:id', authenticate, validate(purchaseReportBodySchema), async (req, res) => {
   try {
-    const d = req.body;
-    const financialYear = getFinancialYear(d.date);
+    const normalized = buildNormalizedPurchaseFields(req.body);
+    if (normalized.error) {
+      return res.status(400).json({ message: normalized.error });
+    }
 
     const updated = await PurchaseReport.findOneAndUpdate(
       { _id: req.params.id, userId: req.user.userId },
-      {
-        partyInvoiceNumber: d.partyInvoiceNumber,
-        date: d.date,
-        partyName: d.partyName,
-        partyAddress: d.partyAddress || '',
-        partyGst: d.partyGst || '',
-        taxType: d.taxType,
-        taxableValue: d.taxableValue,
-        sgstPercentage: d.sgstPercentage !== undefined ? d.sgstPercentage : 9,
-        cgstPercentage: d.cgstPercentage !== undefined ? d.cgstPercentage : 9,
-        igstPercentage: d.igstPercentage !== undefined ? d.igstPercentage : 18,
-        igstAmount: d.igstAmount || 0,
-        cgstAmount: d.cgstAmount || 0,
-        sgstAmount: d.sgstAmount || 0,
-        totalAmount: d.totalAmount,
-        notes: d.notes || '',
-        financialYear,
-      },
+      normalized.fields,
       { new: true, runValidators: true }
     );
 
@@ -285,4 +308,5 @@ router.delete('/:id/payments/:paymentId', authenticate, async (req, res) => {
   }
 });
 
+router._buildNormalizedPurchaseFields = buildNormalizedPurchaseFields;
 module.exports = router;

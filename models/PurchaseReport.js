@@ -26,6 +26,15 @@ const purchaseReportSchema = new mongoose.Schema({
   cgstAmount:         { type: Number, default: 0 },
   sgstAmount:         { type: Number, default: 0 },
   totalAmount:        { type: Number, required: true, min: 0 },
+  taxLines: [{
+    taxableValue:   { type: Number, required: true },
+    sgstPercentage: { type: Number, default: 0 },
+    cgstPercentage: { type: Number, default: 0 },
+    igstPercentage: { type: Number, default: 0 },
+    sgstAmount:     { type: Number, default: 0 },
+    cgstAmount:     { type: Number, default: 0 },
+    igstAmount:     { type: Number, default: 0 },
+  }],
   paymentStatus: {
     type: String,
     enum: ['Payment Complete', 'Advance Paid', 'Unpaid'],

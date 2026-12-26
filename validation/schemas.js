@@ -227,6 +227,16 @@ const poBodySchema = z.object({
 
 // ─── Purchase Report ──────────────────────────────────────────────────────────
 
+const purchaseTaxLineSchema = z.object({
+  taxableValue:   z.number().positive('Taxable value must be greater than 0'),
+  sgstPercentage: z.number().min(0).max(100).optional().default(0),
+  cgstPercentage: z.number().min(0).max(100).optional().default(0),
+  igstPercentage: z.number().min(0).max(100).optional().default(0),
+  sgstAmount:     z.number().min(0).optional().default(0),
+  cgstAmount:     z.number().min(0).optional().default(0),
+  igstAmount:     z.number().min(0).optional().default(0),
+});
+
 const purchaseReportBodySchema = z.object({
   partyInvoiceNumber: z.string().min(1, 'Party invoice number is required'),
   date:               z.string().min(1, 'Date is required'),
@@ -242,7 +252,29 @@ const purchaseReportBodySchema = z.object({
   cgstAmount:         z.number().min(0).default(0),
   sgstAmount:         z.number().min(0).default(0),
   totalAmount:        z.number().min(0, 'Total amount must be ≥ 0'),
+  taxLines:           z.array(purchaseTaxLineSchema).min(1, 'At least 1 tax line is required').max(6, 'At most 6 tax lines are allowed').optional(),
   notes:              z.string().optional().default(''),
+}).superRefine((data, ctx) => {
+  if (!data.taxLines) return;
+  data.taxLines.forEach((line, idx) => {
+    if (data.taxType === 'igst') {
+      if ((line.sgstPercentage ?? 0) !== 0 || (line.cgstPercentage ?? 0) !== 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['taxLines', idx],
+          message: 'SGST and CGST percentages must be 0 on an IGST invoice',
+        });
+      }
+    } else {
+      if ((line.igstPercentage ?? 0) !== 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['taxLines', idx, 'igstPercentage'],
+          message: 'IGST percentage must be 0 on a CGST + SGST invoice',
+        });
+      }
+    }
+  });
 });
 
 const purchaseReportPaymentEntrySchema = z.object({
